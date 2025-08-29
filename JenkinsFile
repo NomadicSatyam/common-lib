@@ -1,0 +1,112 @@
+@Library('Shared-Libraries@master-colo-HVP') _
+
+parameters {
+string(name: 'BRANCH_NAME')
+string(name: 'BUILDAGENT_NAME')
+}
+echo "param BRANCH_NAME = ${params.BRANCH_NAME}"
+def PARAM_BRANCH_NAME =  "${params.BRANCH_NAME}"
+
+echo "param BUILDAGENT_NAME = ${params.BUILDAGENT_NAME}"
+def PARAM_BUILDAGENT =  "${params.BUILDAGENT_NAME}"
+
+
+echo "scm.branches[0]-------> $scm.branches[0].name"
+def GIT_BRANCH = (PARAM_BRANCH_NAME == null || PARAM_BRANCH_NAME == 'null' || PARAM_BRANCH_NAME == '')?scm.branches[0].name:PARAM_BRANCH_NAME
+
+//def GIT_BRANCH = scm.branches[0].name
+def appConsts = new OCConstants()
+def APP = "commonlib"
+
+if (GIT_BRANCH.contains("master")) {
+    properties([[$class: 'ParametersDefinitionProperty', parameterDefinitions: [
+    [$class: 'hudson.model.ChoiceParameterDefinition', name: 'PROD_ENV', choices: ['','PROD1','PROD2'], description: 'Please choose environment to update'],
+    [$class: 'hudson.model.ChoiceParameterDefinition', name: 'PROD_ENV_CONFIRM', choices: ['','PROD1','PROD2'], description: 'Verify environment to update']
+]]])
+    if (PROD_ENV != PROD_ENV_CONFIRM || PROD_ENV == "") {
+        echo "Environments do not match. Cancelling job."
+        currentBuild.result = 'WARNING'
+        return
+    }
+    if (PROD_ENV == 'PROD1') {
+        BUILD_AGENT = 'Agent-PROD1'
+    } else if (PROD_ENV == 'PROD2') {
+        BUILD_AGENT = 'Agent-PROD2'
+    }
+}  else if (GIT_BRANCH.contains("uat")) {
+    properties([[$class: 'ParametersDefinitionProperty', parameterDefinitions: [
+    [$class: 'hudson.model.ChoiceParameterDefinition', name: 'UAT_ENV', choices: ['','HVP-UAT1','HVP-UAT2'], description: 'Please choose environment to update'],
+    [$class: 'hudson.model.ChoiceParameterDefinition', name: 'UAT_ENV_CONFIRM', choices: ['','HVP-UAT1','HVP-UAT2'], description: 'Verify environment to update']
+]]])
+    if (UAT_ENV != UAT_ENV_CONFIRM || UAT_ENV == "") {
+        echo "Environments do not match. Cancelling job."
+        currentBuild.result = 'WARNING'
+        return
+    }
+    if (UAT_ENV == 'HVP-UAT1') {
+        echo "uat"
+        BUILD_AGENT = 'Agent-HVP-UAT1'
+    } else if (UAT_ENV == 'HVP-UAT2') {
+        BUILD_AGENT = 'Agent-HVP-UAT2'
+    }
+
+} else if (GIT_BRANCH.contains("develop") || GIT_BRANCH.contains("feature")) {
+    BUILD_AGENT = "${appConsts.BUILD_AGENT_HVP_DEV}"
+} else if (GIT_BRANCH.contains("release")) {
+    BUILD_AGENT = "${appConsts.BUILD_AGENT_RELEASE}"
+} else if (GIT_BRANCH.contains("staging")) {
+    BUILD_AGENT = "${appConsts.BUILD_AGENT_STAGING}"
+} else if (GIT_BRANCH.contains("feature/FWDCM-203")) {
+    BUILD_AGENT = "${appConsts.BUILD_AGENT_DEV}"
+} else if (GIT_BRANCH.contains("feature/HVP-dev")) {
+    BUILD_AGENT = "${appConsts.BUILD_AGENT_HVP_DEV}"
+} else if (GIT_BRANCH.contains("feature/HVP-test")|| GIT_BRANCH.contains("test")) {
+    BUILD_AGENT = "${appConsts.BUILD_AGENT_HVP_TEST}"
+}
+echo "BUILD_AGENT = ${BUILD_AGENT}"
+
+pipeline {
+
+    agent {
+        label BUILD_AGENT
+    }
+
+    options {
+        skipStagesAfterUnstable()
+    }
+
+    environment {
+        ARTIFACTORY_REPO = 'common-lib'
+        ARTIFACTORY_URL = "${GIT_BRANCH.contains('develop') || GIT_BRANCH.contains('feature') || GIT_BRANCH.contains('test') ? 'http://chdevdevops1.corp.crst.com:8082/' : GIT_BRANCH.contains('uat') ? 'http://chprdlogst1.corp.crst.com:8082/' : ''}"
+       // JFROG_ENV = "${GIT_BRANCH.contains('develop') || GIT_BRANCH.contains('feature') ? 'dev' : GIT_BRANCH.contains('test') ? 'test' : ''}"
+
+    }
+
+
+     //tools {
+        //jdk 'java-17-openjdk'
+    //}
+
+    stages {
+        stage('Start Notification') {
+            steps {
+                notifyBuild('STARTED')
+            }
+        }
+        stage('gitCheckout') {
+            steps {
+                gitCheckout(
+                   url: "${appConsts.commonlib_GIT_URL}",
+                   GIT_BRANCH: "${GIT_BRANCH}"
+                )
+            }
+        }
+        stage('Build') {
+            steps {
+                // Execute your Maven build here
+                sh 'mvn clean package'
+                sh 'mvn deploy -Djfrog="${ARTIFACTORY_URL}"'
+            }
+        }
+    }
+}
